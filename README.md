@@ -47,7 +47,7 @@
 
 ## 安裝
 
-1. 到 [Releases](../../releases) 下載 `Kong-windows-x64.zip`（或 [Actions](../../actions) 最新一次成功建置的 Artifacts），解壓縮到你想放的地方（例如「文件\Kong」）。
+1. 下載最新版：**[Kong-windows-x64.zip](https://github.com/ShibaKen223/kong/releases/latest/download/Kong-windows-x64.zip)**（不用登入 GitHub；所有版本在 [Releases](../../releases)）。在下載的 zip 上按右鍵 →「解壓縮全部」，放到你想放的地方（例如「文件\Kong」）。不要在 zip 裡面直接雙擊執行。
 2. 雙擊 `Kong.exe`。因為還沒有程式碼簽章，Windows 可能會跳出「Windows 已保護您的電腦」：按「其他資訊」→「仍要執行」。
 3. 第一次開啟會下載語音模型（163 MB），下載完就能離線辨識。
 4. 右下角系統匣出現藍色麥克風圖示，就可以開始用了。KONG 預設會開機自動啟動（開機後只在系統匣待命，不會跳出視窗）；不想要的話：設定裡取消勾選「開機時自動啟動」。
