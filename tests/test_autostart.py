@@ -2,6 +2,8 @@ import sys
 
 import pytest
 
+pytest.importorskip("PIL")  # kong.app pulls in the UI; the Linux CI job installs no UI packages
+
 from kong import app as kapp
 from kong.config import Config
 
