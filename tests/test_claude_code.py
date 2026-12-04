@@ -169,7 +169,7 @@ def test_stalled_waiting_process_gets_a_fresh_one(monkeypatch, tmp_path):
     assert p.polish("你好", on_text=streamed.append) == "整理：你好"
     assert time.monotonic() - t < cc.FIRST_TOKEN_S
     assert streamed[-1] == "整理：你好"
-    assert stalled.proc.poll() is not None  # the stalled one is killed
+    stalled.proc.wait(timeout=5)  # the stalled one is killed (on Windows the exit lands a moment later)
     p.shutdown()
 
 
