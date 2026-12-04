@@ -80,7 +80,8 @@ def paste(
 
     if restore and ((kind == "text" and old is not None) or saved):
         try:
-            offer = win32.ClipboardOffer(text)
+            fg = win32.GetForegroundWindow()  # the window that gets the Ctrl+V
+            offer = win32.ClipboardOffer(text, win32.window_pid(fg) if fg else 0)
         except OSError as e:
             log.info("clipboard offer failed (%s); using a fixed delay", e)
             offer = None
@@ -92,6 +93,14 @@ def paste(
 
             def after_paste():
                 if not offer.wait_read(READ_WAIT_S):
+                    if offer.read_by_other.is_set():
+                        # A clipboard manager read it first, so the target's read can't be seen.
+                        # The paste most likely happened: put the old clipboard back, no warning.
+                        log.info("another program read the text first: restoring after a fixed wait")
+                        if offer.still_ours():
+                            put_old_back()
+                        offer.close()
+                        return
                     fg = win32.GetForegroundWindow()
                     log.info(
                         "nobody read the text within %.0f s: leaving it on the clipboard (target %s, in front %s)",
@@ -109,7 +118,13 @@ def paste(
             threading.Thread(target=after_paste, name="clipboard-restore", daemon=True).start()
             return Result.PASTED
 
-    seq = win32.set_clipboard_text(text)
+    try:
+        seq = win32.set_clipboard_text(text)
+    except OSError as e:
+        # Another app is holding the clipboard: the target window has focus, so type instead.
+        log.info("clipboard unavailable (%s): typing the text", e)
+        win32.type_text(text)
+        return Result.TYPED
     time.sleep(0.03)
     if not win32.send_ctrl_v():
         return Result.CLIPBOARD

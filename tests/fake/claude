@@ -13,6 +13,13 @@ if args == ["--version"]:
 if mode == "old" and "--safe-mode" in args:
     print("error: unknown option '--safe-mode'", file=sys.stderr)
     sys.exit(1)
+if mode == "hang_first":
+    # Only the first process started (the waiting one) hangs; later ones answer.
+    counter = os.environ["FAKE_CLAUDE_COUNTER"]
+    with open(counter, "a") as f:
+        f.write("x")
+    with open(counter) as f:
+        mode = "hang" if len(f.read()) == 1 else "ok"
 log = os.environ.get("FAKE_CLAUDE_LOG")
 if log:
     with open(log, "a") as f:

@@ -113,3 +113,26 @@ def test_without_notes_says_why(tmp_path):
 def test_helpers():
     assert stamp(3725.9) == "01:02:05"
     assert notes_timeout(0) == 180 and notes_timeout(10**7) == 900
+
+
+class StickyRecorder(FakeRecorder):
+    """Like audio.Recorder: stop() hands out the tail again on every call."""
+
+    def stop(self):
+        return self.clip[self.pos :]
+
+
+def test_finish_twice_recognises_the_tail_once(tmp_path):
+    # Quitting while the meeting is being saved calls finish() a second time.
+    import threading
+
+    rec, eng = StickyRecorder(speech(5)), FakeEngine()
+    m = Meeting(rec, eng, tmp_path)
+    calls = [threading.Thread(target=m.finish) for _ in range(2)]
+    for t in calls:
+        t.start()
+    for t in calls:
+        t.join()
+    m.finish()
+    assert len(m.lines) == 1
+    assert len(eng.lengths) == 1

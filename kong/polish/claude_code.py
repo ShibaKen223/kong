@@ -39,7 +39,10 @@ _IS_WIN = sys.platform == "win32"
 
 # A dictation normally starts streaming within ~2 s, but the first one after hours without
 # using Claude has gone past 8 s even on a fresh process. Past this, paste the transcript as is.
-FIRST_TOKEN_S = 25.0
+FIRST_TOKEN_S = 16.0
+# The waiting process has also been seen to say nothing at all for 25 s while a fresh one
+# answered in 5. When it is silent this long, start a fresh one alongside: the first to answer wins.
+HEDGE_S = 6.0
 # A waiting process left idle this long is not trusted (seen: 2 s after 6 min, 20 s after 14).
 WARM_MAX_AGE_S = 300.0
 # So the waiting one is swapped for a new one this often, and a dictation never finds it stale.
@@ -471,19 +474,74 @@ class ClaudeCodePolisher:
             w = self._spawn()
         t0 = time.monotonic()
         how = "cold" if cold else "warm"
+        message = prompt.user_message(transcript)
+        timeout = self.cfg.claude_timeout_s
+        workers = [w]
+        results: queue.Queue = queue.Queue()
+        shown: list[_Worker | None] = [None]  # whose words the panel shows: the first to write
+        shown_lock = threading.Lock()
+
+        def run(worker: _Worker, first_token: float) -> None:
+            def live(s: str) -> None:
+                with shown_lock:
+                    if shown[0] is None:
+                        shown[0] = worker
+                    mine = shown[0] is worker
+                if mine and on_text is not None:
+                    on_text(s)
+
+            try:
+                results.put((worker, worker.ask(message, timeout, live, first_token), None))
+            except PolishError as e:
+                results.put((worker, None, e))
+            except Exception as e:  # never leave polish() waiting for an answer that cannot come
+                log.exception("claude ask failed")
+                results.put((worker, None, PolishError(f"整理失敗：{e}")))
+
+        def ask_in_background(worker: _Worker, first_token: float) -> None:
+            threading.Thread(target=run, args=(worker, first_token), name="claude-ask", daemon=True).start()
+
         try:
-            out = w.ask(prompt.user_message(transcript), self.cfg.claude_timeout_s, on_text, FIRST_TOKEN_S)
-            log.info("claude answered in %.2fs (%s)", time.monotonic() - t0, how)
-            with self._lock:
-                self.status = f"就緒（{self.cfg.claude_model or '預設模型'}）"
-            return out
-        except PolishError as e:
-            log.info("claude gave up after %.2fs (%s): %s", time.monotonic() - t0, how, e)
+            ask_in_background(w, FIRST_TOKEN_S)
+            pending, hedged = 1, cold  # a fresh process gets no second one
+            errors: dict[_Worker, PolishError] = {}
+            while pending:
+                wait = None if hedged else max(0.0, t0 + HEDGE_S - time.monotonic())
+                try:
+                    worker, out, err = results.get(timeout=wait)
+                except queue.Empty:
+                    hedged = True
+                    with shown_lock:
+                        silent = shown[0] is None
+                    if silent:
+                        try:
+                            fresh = self._spawn()
+                        except (OSError, PolishError) as e:
+                            log.warning("could not start a second claude: %s", e)
+                        else:
+                            log.info("claude silent for %.0fs (%s): asking a fresh one too", HEDGE_S, how)
+                            workers.append(fresh)
+                            pending += 1
+                            ask_in_background(fresh, max(1.0, FIRST_TOKEN_S - (time.monotonic() - t0)))
+                    continue
+                pending -= 1
+                if err is not None:
+                    errors[worker] = err
+                    continue
+                which = how if worker is w else "fresh, after the waiting one stalled"
+                log.info("claude answered in %.2fs (%s)", time.monotonic() - t0, which)
+                with self._lock:
+                    self.status = f"就緒（{self.cfg.claude_model or '預設模型'}）"
+                return out
+            e = errors.get(w) or next(iter(errors.values()))  # the first one's says "16 秒"
+            log.info("claude gave up after %.2fs (%s%s): %s", time.monotonic() - t0, how,
+                     ", fresh one too" if len(workers) > 1 else "", e)
             with self._lock:
                 self.status = str(e)
-            raise
+            raise e
         finally:
-            w.kill()
+            for x in workers:
+                x.kill()
             self._prewarm_async()
 
     def complete(self, system_prompt: str, message: str, timeout: float, name: str = "meeting") -> str:

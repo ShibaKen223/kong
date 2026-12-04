@@ -83,6 +83,12 @@ class Meeting:
         self._pending = np.zeros(0, dtype=np.float32)
         self._offset = 0  # samples already recognised (or skipped as silence)
         self._stop = threading.Event()
+        # finish() can be called twice at once (quitting while the meeting is being saved):
+        # the second call waits for the first instead of recognising the tail again.
+        self._finish_lock = threading.Lock()
+        self._finished = False
+        self._write_lock = threading.Lock()
+        self.written = False  # the .md file has been written
         self._limit_hit = False
         self._thread = threading.Thread(target=self._run, name="meeting", daemon=True)
 
@@ -161,15 +167,22 @@ class Meeting:
     # --- the end --------------------------------------------------------------------------
 
     def finish(self) -> None:
-        """Stop recording and recognise what is left. Blocks for a few seconds."""
-        self._stop.set()
-        if self._thread.ident is not None:  # started
-            self._thread.join(timeout=120)
-        self._take(self.recorder.stop())
-        self._drain(final=True)
-        if self._wav is not None:
-            self._wav.close()
-            self._wav = None
+        """Stop recording and recognise what is left. Blocks for a few seconds.
+
+        Safe to call more than once, from several threads: only the first call does the work.
+        """
+        with self._finish_lock:
+            if self._finished:
+                return
+            self._stop.set()
+            if self._thread.ident is not None:  # started
+                self._thread.join(timeout=120)
+            self._take(self.recorder.stop())
+            self._drain(final=True)
+            if self._wav is not None:
+                self._wav.close()
+                self._wav = None
+            self._finished = True
 
     def transcript(self) -> str:
         return "\n".join(f"[{stamp(ln.t)}] {ln.text}" for ln in self.lines)
@@ -192,9 +205,11 @@ class Meeting:
         script = ["---", "", "## 逐字稿", ""]
         script += [f"**[{stamp(ln.t)}]** {ln.text}  " for ln in self.lines] or ["（沒有辨識到內容）"]
         text = "\n".join(head + body + script) + "\n"
-        tmp = self.final.with_suffix(".md.tmp")
-        tmp.write_text(text, encoding="utf-8-sig")
-        tmp.replace(self.final)
+        with self._write_lock:  # the save thread and quitting may both write
+            tmp = self.final.with_suffix(".md.tmp")
+            tmp.write_text(text, encoding="utf-8-sig")
+            tmp.replace(self.final)
+            self.written = True
         try:
             self.partial.unlink()
         except OSError:

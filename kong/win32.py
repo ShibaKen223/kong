@@ -219,6 +219,7 @@ _DispatchMessageW = _fn(user32, "DispatchMessageW", LRESULT, ctypes.POINTER(wint
 _PostMessageW = _fn(user32, "PostMessageW", wintypes.BOOL, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 _PostQuitMessage = _fn(user32, "PostQuitMessage", None, ctypes.c_int)
 _GetClipboardOwner = _fn(user32, "GetClipboardOwner", wintypes.HWND)
+_GetOpenClipboardWindow = _fn(user32, "GetOpenClipboardWindow", wintypes.HWND)
 _RegisterClipboardFormatW = _fn(user32, "RegisterClipboardFormatW", wintypes.UINT, wintypes.LPCWSTR)
 _OFFER_CLASS = "KongClipboardOffer"
 _offer_class_proc = None  # the class's window procedure must outlive every window
@@ -257,11 +258,15 @@ class ClipboardOffer:
 
     _windows: dict[int, "ClipboardOffer"] = {}
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, target_pid: int = 0) -> None:
         self.text = text
+        self.target_pid = target_pid  # 0: unknown, any reader counts as the paste
         self.hwnd = None
         self.seq = 0
         self.read = threading.Event()
+        # Another program (a clipboard manager) read the text first. Windows then keeps the
+        # rendered text, so the target's own read later sends no WM_RENDERFORMAT at all.
+        self.read_by_other = threading.Event()
         self._ready = threading.Event()
         self._error: Exception | None = None
         threading.Thread(target=self._run, name="clipboard-offer", daemon=True).start()
@@ -277,7 +282,12 @@ class ClipboardOffer:
             if msg == WM_RENDERFORMAT:
                 # The clipboard is already open by the reader: just hand the data over.
                 if wparam == CF_UNICODETEXT and _SetClipboardData(CF_UNICODETEXT, _global_text(me.text)):
-                    me.read.set()
+                    reader = _GetOpenClipboardWindow()
+                    pid = window_pid(reader) if reader else 0
+                    if me.target_pid and pid and pid != me.target_pid:
+                        me.read_by_other.set()
+                    else:  # the target, or a reader that opened the clipboard without a window
+                        me.read.set()
                 return 0
             if msg == WM_RENDERALLFORMATS:
                 # Going away while still the owner: leave the real text behind.

@@ -9,11 +9,13 @@ from kong.config import Config
 from kong.polish import claude_code as cc
 
 FAKE = Path(__file__).parent / "fake" / "claude"
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="fake CLI is a shebang script")
 
 
 def polisher(monkeypatch, mode="ok", **kw):
     monkeypatch.setenv("FAKE_CLAUDE", mode)
+    # Run the fake through this Python, so it works on Windows too (no shebangs there).
+    monkeypatch.setattr(cc, "find_claude", lambda explicit="": [sys.executable, str(FAKE)])
+    monkeypatch.setenv("PYTHONUTF8", "1")
     p = cc.ClaudeCodePolisher(Config(claude_path=str(FAKE), claude_timeout_s=kw.pop("timeout", 10), **kw))
     p._setup()
     return p
@@ -153,3 +155,30 @@ def test_missing_cli(monkeypatch):
     assert not p.available
     with pytest.raises(cc.PolishError, match="找不到"):
         p.polish("你好")
+
+
+def test_stalled_waiting_process_gets_a_fresh_one(monkeypatch, tmp_path):
+    # The waiting process says nothing; a fresh one started alongside answers instead.
+    monkeypatch.setattr(cc, "HEDGE_S", 1.0)
+    monkeypatch.setenv("FAKE_CLAUDE_COUNTER", str(tmp_path / "count"))
+    p = polisher(monkeypatch, "hang_first")
+    stalled = p._warm
+    assert stalled is not None
+    streamed = []
+    t = time.monotonic()
+    assert p.polish("你好", on_text=streamed.append) == "整理：你好"
+    assert time.monotonic() - t < cc.FIRST_TOKEN_S
+    assert streamed[-1] == "整理：你好"
+    assert stalled.proc.poll() is not None  # the stalled one is killed
+    p.shutdown()
+
+
+def test_both_silent_gives_up_at_first_token_limit(monkeypatch):
+    monkeypatch.setattr(cc, "HEDGE_S", 0.5)
+    monkeypatch.setattr(cc, "FIRST_TOKEN_S", 2.0)
+    p = polisher(monkeypatch, "hang", timeout=10)
+    t = time.monotonic()
+    with pytest.raises(cc.PolishError, match="2 秒還沒開始回應"):
+        p.polish("你好")
+    assert time.monotonic() - t < 4
+    p.shutdown()

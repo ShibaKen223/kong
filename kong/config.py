@@ -75,6 +75,10 @@ class Config:
     # Off by default: the log never contains what you said.
     log_text: bool = False
 
+    # Start with Windows is on by default: the first run of the installed build turns it on once.
+    # After that the user's choice (the 開機時自動啟動 checkbox) is left alone.
+    autostart_default_applied: bool = False
+
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
         path = path or paths.config_file()

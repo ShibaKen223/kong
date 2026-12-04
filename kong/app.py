@@ -78,6 +78,9 @@ class App:
         self._polisher_started = False
         self._events: queue.Queue[str] = queue.Queue()
         self._lock = threading.RLock()
+        # Held while the speech model is downloaded / loaded: a second "重新下載" click must not
+        # start a second download into the same .part file.
+        self._setup_lock = threading.Lock()
         self._target = None
         self._rec_started = 0.0
         self._rec_token = 0
@@ -144,6 +147,7 @@ class App:
     def run(self, show_window: bool = True) -> None:
         from .ui.main_window import MainWindow
 
+        self.apply_autostart_default()
         self.root = tk.Tk()
         self.root.title(DISPLAY_NAME)
         self.panel = Panel(self.root)
@@ -238,6 +242,15 @@ class App:
         return cb
 
     def _setup_engine(self) -> None:
+        if not self._setup_lock.acquire(blocking=False):
+            log.info("speech model setup is already running")
+            return
+        try:
+            self._do_setup_engine()
+        finally:
+            self._setup_lock.release()
+
+    def _do_setup_engine(self) -> None:
         first_run = not models.SENSEVOICE.installed()
         try:
             if first_run:
@@ -620,8 +633,15 @@ class App:
                         return  # a new dictation has the panel now
                 self.panel.show("warn", "沒有貼上，已放進剪貼簿", o.final, hint="請點一下要貼的地方，再按 Ctrl+V", hide_after=10)
 
-            result = self.paste_fn(o.final, target, cfg.paste_method, cfg.restore_clipboard, unread)
+            # Saved first: a paste that fails (clipboard held by another app) must not lose the words.
             self.history.add(o.final)
+            try:
+                result = self.paste_fn(o.final, target, cfg.paste_method, cfg.restore_clipboard, unread)
+            except OSError as e:
+                log.warning("paste failed: %s", e)
+                self._finish(cancel, "error", "沒有貼上", o.final,
+                             hint=f"{e}・文字已存在 KONG 主視窗的歷史紀錄", hide=10)
+                return
             if not o.note and cfg.polish == "claude_code":
                 self._learn_from(o.raw, o.final)
             log.info(
@@ -750,10 +770,17 @@ class App:
 
     def _save_meeting_on_exit(self) -> None:
         """Quitting during a meeting keeps the transcript (without Claude's notes)."""
-        m, self.meeting = self.meeting, None
+        with self._lock:
+            m, self.meeting = self.meeting, None
+            saving = self.state == "saving"
         if m is not None:
+            # While "saving", the meeting-save thread is already finishing it: finish() waits for
+            # that instead of recognising the last piece a second time.
             m.finish()
-            m.write(note_error="會議還在錄的時候結束了 KONG", engine_label=self.engine.label if self.engine else "")
+            if m.written:  # the save thread got there first, with Claude's notes
+                return
+            note = "整理會議重點的時候結束了 KONG" if saving else "會議還在錄的時候結束了 KONG"
+            m.write(note_error=note, engine_label=self.engine.label if self.engine else "")
 
     # --- 常用詞 learned from what is said ------------------------------------------------------
 
@@ -924,18 +951,41 @@ class App:
         except OSError:
             return False
 
+    @staticmethod
+    def _set_autostart(on: bool) -> None:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if on:
+                # Started at sign-in: stay in the tray instead of opening the window.
+                winreg.SetValueEx(k, "Kong", 0, winreg.REG_SZ, f'"{sys.executable}" --background')
+            else:
+                winreg.DeleteValue(k, "Kong")
+
+    def apply_autostart_default(self) -> None:
+        """Turn start-with-Windows on the first time the installed build runs.
+
+        Also keeps an existing entry pointing at this Kong.exe, so moving the folder does not
+        leave a dead entry behind."""
+        if not IS_WIN or not getattr(sys, "frozen", False):
+            return
+        try:
+            if not self.cfg.autostart_default_applied:
+                if not self.autostart_enabled():
+                    self._set_autostart(True)
+                    log.info("start with Windows turned on (default)")
+                self.cfg.autostart_default_applied = True
+                self.cfg.save()
+            elif self.autostart_enabled():
+                self._set_autostart(True)
+        except OSError:
+            log.exception("could not set start with Windows")
+
     def toggle_autostart(self) -> None:
         if not IS_WIN or not getattr(sys, "frozen", False):
             self.panel.show("info", "只有安裝版可以設定開機啟動", hide_after=2.5)
             return
-        import winreg
-
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-            if self.autostart_enabled():
-                winreg.DeleteValue(k, "Kong")
-            else:
-                # Started at sign-in: stay in the tray instead of opening the window.
-                winreg.SetValueEx(k, "Kong", 0, winreg.REG_SZ, f'"{sys.executable}" --background')
+        self._set_autostart(not self.autostart_enabled())
         self.tray.refresh()
 
 
