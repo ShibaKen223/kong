@@ -125,3 +125,10 @@ def test_pinned_specs_are_consistent():
     for spec in (models.SENSEVOICE, models.CUBLAS):
         assert all(len(s.sha256) == 64 and s.size > 0 for s in spec.sources)
     assert models.WHISPER_TURBO.sources[-1].name == "model.bin"
+
+
+def test_downloads_let_the_os_check_certificates():
+    # Python's own check fails on PCs that have not fetched a root yet; Windows fetches it.
+    truststore = pytest.importorskip("truststore")
+    assert isinstance(models._ssl_context(), truststore.SSLContext)
+    assert models._https._context is not None and isinstance(models._https._context, truststore.SSLContext)

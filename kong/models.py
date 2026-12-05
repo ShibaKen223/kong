@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import shutil
+import ssl
 import tarfile
 import threading
 import time
@@ -29,6 +30,28 @@ _GH = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
 _HF_TURBO = "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/main/"
 _UA = f"Kong/{__version__}"
 _CHUNK = 1 << 20
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """Let Windows check certificates, the way a browser does.
+
+    Python's own check only knows the root certificates already copied onto this PC. Windows
+    fetches a missing root the first time a browser needs it, so on a PC that has not met
+    that root yet, Python fails with CERTIFICATE_VERIFY_FAILED ("unable to get issuer
+    certificate") while the browser opens the same page fine. The same goes for antivirus or
+    school networks that inspect HTTPS with a root Windows trusts. truststore asks Windows.
+    """
+    try:
+        import truststore
+
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception as e:  # not installed (tests on Linux) or the OS check is unavailable
+        log.info("using Python's own certificate check: %s", e)
+        return ssl.create_default_context()
+
+
+_https = urllib.request.HTTPSHandler(context=_ssl_context())
+_opener = urllib.request.build_opener(_https)
 
 
 @dataclass(frozen=True)
@@ -172,7 +195,7 @@ def _hf_sha256(url: str) -> str:
     """HuggingFace answers a HEAD on /resolve/ with a redirect carrying the LFS SHA256."""
     if "huggingface.co/" not in url:
         return ""
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = urllib.request.build_opener(_NoRedirect, _https)
     req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": _UA})
     try:
         resp = opener.open(req, timeout=20)
@@ -194,7 +217,7 @@ def _fetch(src: Source, dest: Path, on_bytes: Callable[[int], None], cancel: thr
     if have:
         req.add_header("Range", f"bytes={have}-")
     try:
-        resp = urllib.request.urlopen(req, timeout=30)
+        resp = _opener.open(req, timeout=30)
     except urllib.error.HTTPError as e:
         if e.code == 404 and src.optional:
             raise FileNotFoundError(src.url) from e
