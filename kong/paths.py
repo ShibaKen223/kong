@@ -48,6 +48,11 @@ def models_dir() -> Path:
     return _ensure(base / APP_NAME.lower() / "models")
 
 
+def updates_dir() -> Path:
+    """New versions are downloaded and unpacked here, next to the models."""
+    return _ensure(models_dir().parent / "update")
+
+
 def logs_dir() -> Path:
     return _ensure(data_dir() / "logs")
 

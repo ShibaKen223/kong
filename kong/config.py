@@ -79,6 +79,11 @@ class Config:
     # After that the user's choice (the 開機時自動啟動 checkbox) is left alone.
     autostart_default_applied: bool = False
 
+    # Install new releases by itself while nobody is using the PC (see update.py).
+    auto_update: bool = True
+    # The version that last ran here: a different one means an update just happened.
+    last_version: str = ""
+
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
         path = path or paths.config_file()

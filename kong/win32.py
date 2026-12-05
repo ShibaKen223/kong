@@ -843,6 +843,22 @@ def signal_event(name: str) -> bool:
         _CloseHandle(h)
 
 
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
+_GetLastInputInfo = _fn(user32, "GetLastInputInfo", wintypes.BOOL, ctypes.POINTER(_LASTINPUTINFO))
+_GetTickCount = _fn(kernel32, "GetTickCount", wintypes.DWORD)
+
+
+def idle_seconds() -> float:
+    """How long since the last key press or mouse move anywhere on this PC."""
+    info = _LASTINPUTINFO(ctypes.sizeof(_LASTINPUTINFO), 0)
+    if not _GetLastInputInfo(ctypes.byref(info)):
+        return 0.0
+    return ((_GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
+
+
 MB_OK = 0x0
 MB_YESNO = 0x4
 MB_ICONINFORMATION = 0x40

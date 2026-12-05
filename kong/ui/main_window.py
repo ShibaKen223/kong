@@ -511,6 +511,9 @@ class MainWindow:
         self.v_auto = tk.BooleanVar(value=self.app.autostart_enabled())
         ttk.Checkbutton(gen, text="開機時自動啟動", variable=self.v_auto,
                         command=self.app.toggle_autostart).pack(anchor="w", pady=(4, 0))
+        self.v_update = tk.BooleanVar(value=cfg.auto_update)
+        ttk.Checkbutton(gen, text="自動更新（沒在用電腦時安裝新版）", variable=self.v_update,
+                        command=lambda: self.app.set_option("auto_update", self.v_update.get())).pack(anchor="w", pady=(4, 0))
 
         btns = ttk.Frame(right)
         btns.pack(fill="x", pady=(14, 0))

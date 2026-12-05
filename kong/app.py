@@ -7,6 +7,7 @@ Threads:
   controller  turns hotkey events into state changes, one at a time
   process     one per dictation: recognise, tidy, paste
   meeting     while a 會議記錄 runs: recognises it piece by piece (see meeting.py)
+  updater     checks for a new release, downloads it, installs it when nobody is around
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import tkinter as tk
 from dataclasses import dataclass
 from typing import Callable
 
-from . import DISPLAY_NAME, __version__, audio, doctor, gpu, meeting, models, paths, textproc
+from . import DISPLAY_NAME, __version__, audio, doctor, gpu, meeting, models, paths, textproc, update
 from .config import HOTKEYS, Config
 from .history import History
 from .hotkey import HotkeyListener
@@ -130,6 +131,8 @@ class App:
             return "會議記錄中", f"已錄 {meeting.stamp(m.elapsed())}，轉成 {m.chars:,} 字。結束時在「會議記錄」按「結束並整理」。"
         if self.state == "saving":
             return "整理會議記錄中…", "辨識最後一段、請 Claude 寫重點，好了會打開檔案。"
+        if self.state == "updating":
+            return "更新中…", "安裝新版，幾秒後自動重新開啟。"
         return "準備好了", f"在任何文字框連按兩下「{hk}」開始說話，講完再按一下。Esc 可以取消。"
 
     def _set_state(self, state: str, tooltip: str | None = None) -> None:
@@ -168,6 +171,7 @@ class App:
             threading.Thread(target=self._wait_for_show_requests, name="show-event", daemon=True).start()
         threading.Thread(target=self._controller, name="controller", daemon=True).start()
         threading.Thread(target=self._startup, name="startup", daemon=True).start()
+        threading.Thread(target=self._updater, name="updater", daemon=True).start()
         if show_window:
             self.show_main()
         try:
@@ -209,6 +213,7 @@ class App:
     # --- startup: models, engines, Claude Code ------------------------------------------
 
     def _startup(self) -> None:
+        self._announce_update()
         prompt.ensure_glossary_file(paths.glossary_file())
         if self.cfg.polish == "claude_code":
             self._start_polisher()
@@ -959,6 +964,73 @@ class App:
         f.write_text(doctor.report(self.cfg, state), encoding="utf-8-sig")
         self.panel.show("ok", "診斷檔已存到桌面", f.name, hint="回報問題時附上這個檔案（不含你說過的話）", hide_after=5)
         return str(f)
+
+    # --- updating itself (see update.py) -------------------------------------------------
+
+    def _announce_update(self) -> None:
+        last = self.cfg.last_version
+        if last == __version__:
+            return
+        if last and update.is_newer(__version__, last):
+            log.info("updated from %s to %s", last, __version__)
+            self.panel.show("ok", f"{DISPLAY_NAME} 已更新到 {__version__}", hide_after=4)
+        self.cfg.last_version = __version__
+        self.cfg.save()
+
+    def _quiet(self, idle_s: float) -> bool:
+        """Nothing running in KONG, and nobody has touched the PC for idle_s seconds."""
+        from . import win32
+
+        return (
+            self.state == "idle"
+            and self.meeting is None
+            and not self._downloads
+            and not self._setup_lock.locked()
+            and win32.idle_seconds() >= idle_s
+        )
+
+    def _updater(self) -> None:
+        target = update.install_dir()
+        if target is None:  # running from source, or installed where it cannot write
+            return
+        update.remove_leftovers(target)
+        quick = "KONG_UPDATE_FEED" in os.environ  # an end-to-end test: no long waits
+        time.sleep(5 if quick else 120)
+        check_every, idle_needed, tick = (60, 0, 5) if quick else (6 * 3600, 300, 30)
+        next_check = 0.0
+        ready = None  # (version, new Kong.exe)
+        while True:
+            if not self.cfg.auto_update:
+                time.sleep(tick)
+                continue
+            if ready is None and time.monotonic() >= next_check:
+                next_check = time.monotonic() + check_every
+                try:
+                    rel = update.latest()
+                    if rel is not None and update.is_newer(rel.version) and not update.gave_up_on(rel.version):
+                        log.info("new version %s: downloading", rel.version)
+                        ready = (rel.version, update.prepare(rel))
+                    else:
+                        update.clean()
+                except Exception as e:  # offline, GitHub busy, a bad download: try again later
+                    log.warning("update check failed: %s", e)
+            if ready is not None and self._quiet(idle_needed):
+                with self._lock:
+                    if not self._quiet(idle_needed):
+                        continue
+                    self._set_state("updating")
+                version, exe = ready
+                try:
+                    update.launch_apply(exe, target, version)
+                except OSError:
+                    log.exception("could not start the update")
+                    ready = None
+                    self._set_state("idle", self._idle_tooltip())
+                    continue
+                log.info("quitting to update to %s", version)
+                self.quit()
+                return
+            time.sleep(tick)
 
     # --- start with Windows -------------------------------------------------------------
 
