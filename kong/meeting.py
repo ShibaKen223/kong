@@ -64,6 +64,7 @@ class Meeting:
         on_line: Callable[[Line], None] | None = None,
         on_limit: Callable[[], None] | None = None,
         on_problem: Callable[[str], None] | None = None,
+        started: datetime | None = None,
     ) -> None:
         self.recorder = recorder
         self.engine = engine
@@ -78,7 +79,8 @@ class Meeting:
         self.marks: list[Line] = []  # where the mic went quiet and came back
         self._stalled_s = 0.0
         self._dead_s = 0.0
-        self.started = datetime.now()
+        # A dictation that ran long and became a meeting began before this object did.
+        self.started = started or datetime.now()
         self.lines: list[Line] = []
         self.chars = 0
         self.failed_pieces = 0
@@ -184,8 +186,11 @@ class Meeting:
             if not final and n < PIECE_MIN_S * SR:
                 return
             if not final:
-                # The last pause after the first few seconds: a sentence is over there.
-                cut = find_pause(x, int(PIECE_MIN_S * 0.5 * SR), n - int(0.2 * SR))
+                # The last pause after the first few seconds: a sentence is over there. Only
+                # within PIECE_MAX_S: a meeting that starts from a long dictation begins with
+                # minutes of audio at once, and one piece that long would be mostly lost.
+                hi = min(n - int(0.2 * SR), int(PIECE_MAX_S * SR))
+                cut = find_pause(x, int(PIECE_MIN_S * 0.5 * SR), hi)
             if cut is None:
                 if n > PIECE_MAX_S * SR:
                     cut = len(audio.split_long(x, PIECE_MAX_S)[0])

@@ -326,6 +326,7 @@ class MainWindow:
         ttk.Checkbutton(f, text="保留錄音檔（一小時約 110 MB）", variable=self.v_keep_audio,
                         command=lambda: self.app.set_option("meeting_keep_audio", self.v_keep_audio.get())).pack(anchor="w", pady=(12, 0))
         ttk.Label(f, text="戴耳機開線上會議時，錄不到對方的聲音。", style="Hint.TLabel").pack(anchor="w", pady=(4, 0))
+        ttk.Label(f, text=f"上課、開會都適用。聽寫講超過 {max(1, round(self.app.cfg.max_record_s / 60))} 分鐘，也會自動改成會議記錄繼續錄。", style="Hint.TLabel").pack(anchor="w", pady=(2, 0))
         self._meeting_seen = None
         self._meeting_lines = 0
 

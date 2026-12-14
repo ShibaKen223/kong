@@ -201,3 +201,18 @@ def test_two_meetings_in_the_same_minute_keep_both_files(tmp_path):
     assert files[0] != files[1]
     assert "第一場" in files[0].read_text(encoding="utf-8-sig") and "第二場" in files[1].read_text(encoding="utf-8-sig")
     assert len(list(tmp_path.glob("*.wav"))) == 2
+
+
+def test_backlog_from_a_long_dictation_is_cut_into_pieces(tmp_path):
+    # A dictation that ran 5 minutes became a meeting: the first take hands over all of it.
+    clip = np.concatenate([np.concatenate([speech(9), silence(0.8)]) for _ in range(31)])
+    rec, eng = FakeRecorder(clip), FakeEngine()
+    m = Meeting(rec, eng, tmp_path)
+    rec.pos = len(clip)
+    m._pending = clip.copy()
+    m._drain(final=False)
+    assert eng.lengths, "recognised right away, not held until the end"
+    assert max(eng.lengths) <= PIECE_MAX_S
+    assert len(eng.lengths) >= 10  # about one per sentence, not one huge piece
+    m.finish()
+    assert m.lines[0].t == 0.0

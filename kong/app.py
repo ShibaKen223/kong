@@ -21,6 +21,7 @@ import threading
 import time
 import tkinter as tk
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Callable
 
 from . import DISPLAY_NAME, __version__, audio, doctor, gpu, meeting, models, paths, textproc, update
@@ -37,6 +38,8 @@ from .ui.tray import Tray
 
 log = logging.getLogger(__name__)
 IS_WIN = sys.platform == "win32"
+# A double-tap during a meeting asks first; another one within this many seconds ends it.
+MEETING_STOP_CONFIRM_S = 4.0
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 SHOW_EVENT = "Local\\Kong-dictation-show-window"
 POLISH_SAMPLE = "嗯那個我們明天呃開會的時候要討論一下這個 implementation 然後順便看一下 roadmap"
@@ -96,6 +99,8 @@ class App:
         self.hotkey: HotkeyListener | None = None
         self.meeting: meeting.Meeting | None = None
         self.last_meeting = None
+        # A double-tap during a meeting only asks; a second one before this time ends it.
+        self._meeting_stop_armed_until = 0.0
 
     # --- status shown in the tray menu and the main window ------------------------------
 
@@ -128,7 +133,7 @@ class App:
             m = self.meeting
             if m.problem:
                 return "會議記錄中：麥克風沒有聲音", m.problem
-            return "會議記錄中", f"已錄 {meeting.stamp(m.elapsed())}，轉成 {m.chars:,} 字。結束時在「會議記錄」按「結束並整理」。"
+            return "會議記錄中", f"已錄 {meeting.stamp(m.elapsed())}，轉成 {m.chars:,} 字。結束：在「會議記錄」按「結束並整理」，或連按兩下「{hk}」兩次。"
         if self.state == "saving":
             return "整理會議記錄中…", "辨識最後一段、請 Claude 寫重點，好了會打開檔案。"
         if self.state == "updating":
@@ -420,19 +425,28 @@ class App:
                     elif ev == "tap":
                         if self.state == "recording" and time.monotonic() - self._rec_started > 0.35:
                             self._stop_recording()
+                        elif self.state == "meeting":
+                            self._show_meeting_status()
                     elif ev == "esc":
                         self._on_esc()
                     elif ev == f"timeout:{self._rec_token}" and self.state in ("recording", "testing"):
                         if self.state == "recording":
-                            self._stop_recording()
+                            self._dictation_to_meeting()
                     elif ev == "meeting_limit" and self.state == "meeting":
                         self.stop_meeting()
             except Exception:
                 log.exception("handling %s failed", ev)
 
     def _on_double(self) -> None:
-        if self.state in ("meeting", "saving"):
-            self.panel.show("info", "會議記錄中", "會議記錄和聽寫共用麥克風，結束會議記錄後才能聽寫。", hide_after=3)
+        if self.state == "meeting":
+            if time.monotonic() < self._meeting_stop_armed_until:
+                self._meeting_stop_armed_until = 0.0
+                self.stop_meeting()
+            else:
+                self._meeting_stop_armed_until = time.monotonic() + MEETING_STOP_CONFIRM_S
+                self._show_meeting_status(confirm=True)
+        elif self.state == "saving":
+            self.panel.show("info", "正在整理會議記錄", "整理好之後才能聽寫。", hide_after=3)
         elif self.state == "idle":
             self._start_recording()
         elif self.state == "recording":
@@ -691,33 +705,83 @@ class App:
             err = self._open_mic()
             if err:
                 return f"麥克風打不開：{err}"
-            cfg = self.cfg
-            try:
-                self.meeting = meeting.Meeting(
-                    self.recorder,
-                    self.engine,
-                    paths.meetings_dir(cfg.meeting_dir),
-                    glossary=prompt.load_glossary(paths.glossary_file()),
-                    cjk_space=cfg.cjk_latin_space,
-                    keep_audio=cfg.meeting_keep_audio,
-                    max_s=cfg.meeting_max_hours * 3600,
-                    on_limit=lambda: self._events.put("meeting_limit"),
-                    on_problem=self._meeting_mic_problem,
-                )
-            except OSError as e:
+            err = self._begin_meeting()
+            if err:
                 self.recorder.cancel()
-                return f"會議記錄資料夾無法寫入：{e}"
-            self.meeting.start()
-            self._set_state("meeting", "會議記錄中")
-            log.info("meeting started (%s)", self.engine.id)
-        if cfg.polish == "claude_code":
-            self._start_polisher()
+                return err
         self.panel.show(
             "info", "會議記錄開始", "邊錄邊轉成文字，結束時用 Claude 整理重點，存成檔案。",
-            hint="錄音期間不能聽寫・結束：主視窗「會議記錄」或系統匣選單", hide_after=5,
+            hint=f"錄音期間不能聽寫・結束：連按兩下「{self.hotkey_label()}」兩次，或主視窗、系統匣選單", hide_after=5,
         )
+        return None
+
+    def _begin_meeting(self, started: datetime | None = None) -> str | None:
+        """With the mic already recording: start a meeting on it. Returns an error message.
+
+        Everything the recorder holds and has not handed out yet becomes the meeting's start,
+        so a dictation that ran long can turn into a meeting without losing a word.
+        """
+        cfg = self.cfg
+        try:
+            self.meeting = meeting.Meeting(
+                self.recorder,
+                self.engine,
+                paths.meetings_dir(cfg.meeting_dir),
+                glossary=prompt.load_glossary(paths.glossary_file()),
+                cjk_space=cfg.cjk_latin_space,
+                keep_audio=cfg.meeting_keep_audio,
+                max_s=cfg.meeting_max_hours * 3600,
+                on_limit=lambda: self._events.put("meeting_limit"),
+                on_problem=self._meeting_mic_problem,
+                started=started,
+            )
+        except OSError as e:
+            self.meeting = None
+            return f"會議記錄資料夾無法寫入：{e}"
+        self.meeting.start()
+        self._meeting_stop_armed_until = 0.0
+        self._set_state("meeting", "會議記錄中")
+        log.info("meeting started (%s)%s", self.engine.id, " from a long dictation" if started else "")
+        if cfg.polish == "claude_code":
+            self._start_polisher()
         self.tray.refresh()
         return None
+
+    def _dictation_to_meeting(self) -> None:
+        """A dictation reached max_record_s: keep recording, as a meeting.
+
+        Someone talking this long is recording a class or a meeting, not dictating a sentence:
+        stopping (as KONG used to) lost everything said after the limit. The audio so far is
+        not pasted; it is the start of the meeting's transcript.
+        """
+        minutes = max(1, round(self.recorder.elapsed() / 60))
+        started = datetime.now() - timedelta(seconds=self.recorder.elapsed())
+        self._rec_token += 1  # stops the live preview and the segmenter feed
+        if self._segmenter is not None:
+            self._segmenter.cancel()
+            self._segmenter = None
+        err = self._begin_meeting(started)
+        if err:
+            log.warning("long dictation could not become a meeting: %s", err)
+            self._stop_recording()  # the old way: at least paste what was said
+            return
+        self.panel.show(
+            "info", "已自動改成會議記錄，繼續錄音中",
+            f"講超過 {minutes} 分鐘了，KONG 改成整段錄下來：不會貼上，結束後存成檔案（含逐字稿和重點）。",
+            hint=f"結束：連按兩下「{self.hotkey_label()}」兩次・檔案在「文件\\Kong 會議記錄」", hide_after=12,
+        )
+
+    def _show_meeting_status(self, confirm: bool = False) -> None:
+        m = self.meeting
+        if m is None:
+            return
+        text = f"已錄 {meeting.stamp(m.elapsed())}・已轉成 {m.chars:,} 字"
+        if confirm:
+            self.panel.show("warn", "要結束會議記錄嗎？", text,
+                            hint=f"{MEETING_STOP_CONFIRM_S:.0f} 秒內再連按兩下「{self.hotkey_label()}」就結束並存檔", hide_after=MEETING_STOP_CONFIRM_S)
+        else:
+            self.panel.show("info", "會議記錄中", text,
+                            hint=f"錄音期間不能聽寫・結束：連按兩下「{self.hotkey_label()}」兩次", hide_after=3)
 
     def _meeting_mic_problem(self, problem: str) -> None:
         """From the meeting thread: the mic went quiet for good, or came back."""
