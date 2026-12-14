@@ -8,6 +8,9 @@
    the new files into the install folder (keeping the old ones until the copy is complete,
    and putting them back if it fails), and starts KONG again in the tray.
 
+The 檢查更新 button in the settings window does the same by hand: look now, and install at once
+(without waiting for the PC to be idle) when the person says so.
+
 Settings, models, 常用詞 and meeting notes live elsewhere, so nothing else is touched.
 
 The `apply-update` command line is run by the NEW version on behalf of an OLDER one: keep it
@@ -28,6 +31,7 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from . import __version__, models, paths
 
@@ -162,13 +166,20 @@ def _unpack(archive: Path, out: Path) -> None:
         z.extractall(out)
 
 
-def prepare(rel: Release, cancel: threading.Event | None = None) -> Path:
-    """Download and unpack a release. Returns the new Kong.exe."""
+def prepare(
+    rel: Release,
+    cancel: threading.Event | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> Path:
+    """Download and unpack a release. Returns the new Kong.exe.
+
+    `progress(bytes_so_far, total_bytes)` is called while the zip downloads."""
     if exe := staged_exe(rel.version):
         return exe
     clean()
     zip_path = paths.updates_dir() / f"Kong-{rel.version}.zip"
-    models._fetch(models.Source(rel.url, zip_path.name, rel.size, rel.sha256), zip_path, lambda n: None, cancel)
+    on_bytes = (lambda n: progress(n, rel.size)) if progress else (lambda n: None)
+    models._fetch(models.Source(rel.url, zip_path.name, rel.size, rel.sha256), zip_path, on_bytes, cancel)
     out = _staged(rel.version)
     shutil.rmtree(out, ignore_errors=True)
     _unpack(zip_path, out)

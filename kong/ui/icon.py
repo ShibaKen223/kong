@@ -113,4 +113,7 @@ def glyph(name: str, size: int, color=ORANGE, bg=None) -> Image.Image:
             d.line(P((2.5, y), (21.5, y)), fill=c, width=sw)
             r = 3 * u
             d.ellipse((kx * u - r, y * u - r, kx * u + r, y * u + r), fill=c)
+    elif name == "update":  # a circle with an arrowhead: go round again
+        d.arc(P((4, 4), (20, 20)), 50, 340, fill=c, width=sw)
+        d.polygon(P((20.4, 11.6), (22.3, 8.2), (16.7, 10.3)), fill=c)
     return img.resize((size, size), Image.LANCZOS)

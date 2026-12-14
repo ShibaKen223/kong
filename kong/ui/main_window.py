@@ -45,7 +45,7 @@ class MainWindow:
         w = self.win = tk.Toplevel(root)
         w.withdraw()
         w.title(DISPLAY_NAME)
-        w.geometry("900x860")
+        w.geometry("900x920")
         w.minsize(780, 720)
         w.protocol("WM_DELETE_WINDOW", self.hide)
         self._app_icon = ImageTk.PhotoImage(kong_icon("idle", 64))
@@ -490,6 +490,16 @@ class MainWindow:
         self.s_polish = ttk.Label(pol, text="", style="Hint.TLabel", wraplength=380, justify="left")
         self.s_polish.pack(anchor="w", pady=(6, 0))
 
+        upd = self._box(left, "update", "更新")
+        upd.pack(fill="x", pady=(12, 0))
+        self.v_update = tk.BooleanVar(value=cfg.auto_update)
+        ttk.Checkbutton(upd, text="自動更新（沒在用電腦時安裝新版）", variable=self.v_update,
+                        command=lambda: self.app.set_option("auto_update", self.v_update.get())).pack(anchor="w")
+        self.b_update = ttk.Button(upd, text="檢查更新", command=self._update_clicked)
+        self.b_update.pack(anchor="w", pady=(8, 0))
+        self.s_update = ttk.Label(upd, text="", style="Hint.TLabel", wraplength=380, justify="left")
+        self.s_update.pack(anchor="w", pady=(6, 0))
+
         hk = self._box(right, "key", "快捷鍵")
         hk.pack(fill="x")
         self.v_hotkey = tk.StringVar(value=HOTKEYS[cfg.hotkey])
@@ -517,9 +527,6 @@ class MainWindow:
         self.v_auto = tk.BooleanVar(value=self.app.autostart_enabled())
         ttk.Checkbutton(gen, text="開機時自動啟動", variable=self.v_auto,
                         command=self.app.toggle_autostart).pack(anchor="w", pady=(4, 0))
-        self.v_update = tk.BooleanVar(value=cfg.auto_update)
-        ttk.Checkbutton(gen, text="自動更新（沒在用電腦時安裝新版）", variable=self.v_update,
-                        command=lambda: self.app.set_option("auto_update", self.v_update.get())).pack(anchor="w", pady=(4, 0))
 
         btns = ttk.Frame(right)
         btns.pack(fill="x", pady=(14, 0))
@@ -545,6 +552,24 @@ class MainWindow:
                 text=f"沒有成功：{msg}\n解法：安裝 Claude Code 和 Git for Windows，在終端機執行 claude 登入一次，再按一次「測試整理」。"
             )
 
+    def _update_clicked(self) -> None:
+        self.app.update_now()
+        self._sync_update()
+
+    def _sync_update(self) -> None:
+        """The 檢查更新 button: look → (downloading) → install the downloaded version."""
+        app = self.app
+        if app.update_ready:
+            text, state = f"重新啟動並更新到 {app.update_ready}", "normal"
+        elif app.update_busy:
+            text, state = "請稍候…", "disabled"  # the line under it says whether it is looking or downloading
+        else:
+            text, state = "檢查更新", "normal"
+        if self.b_update.cget("text") != text:
+            self.b_update.configure(text=text)
+        self.b_update.configure(state=state)
+        self.s_update.configure(text=app.update_status)
+
     def _sync_settings(self) -> None:
         """The tray menu changes some settings too: show what is really in effect."""
         app, cfg = self.app, self.app.cfg
@@ -563,6 +588,7 @@ class MainWindow:
         auto = app.autostart_enabled()
         if self.v_auto.get() != auto:
             self.v_auto.set(auto)
+        self._sync_update()
 
         g = app.gpu
         has_gpu = g is not None and g.usable

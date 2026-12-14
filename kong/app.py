@@ -22,6 +22,7 @@ import time
 import tkinter as tk
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Callable
 
 from . import DISPLAY_NAME, __version__, audio, doctor, gpu, meeting, models, paths, textproc, update
@@ -101,6 +102,10 @@ class App:
         self.last_meeting = None
         # A double-tap during a meeting only asks; a second one before this time ends it.
         self._meeting_stop_armed_until = 0.0
+        # Updating itself (see update.py). The background check and the 檢查更新 button share these.
+        self._update_lock = threading.Lock()  # held while looking for / downloading a new version
+        self._update_ready: tuple[str, Path] | None = None  # (version, its Kong.exe), downloaded
+        self.update_status = ""  # shown under the 檢查更新 button
 
     # --- status shown in the tray menu and the main window ------------------------------
 
@@ -1063,39 +1068,105 @@ class App:
         time.sleep(5 if quick else 120)
         check_every, idle_needed, tick = (60, 0, 5) if quick else (6 * 3600, 300, 30)
         next_check = 0.0
-        ready = None  # (version, new Kong.exe)
         while True:
             if not self.cfg.auto_update:
                 time.sleep(tick)
                 continue
-            if ready is None and time.monotonic() >= next_check:
+            if self._update_ready is None and time.monotonic() >= next_check:
                 next_check = time.monotonic() + check_every
-                try:
-                    rel = update.latest()
-                    if rel is not None and update.is_newer(rel.version) and not update.gave_up_on(rel.version):
-                        log.info("new version %s: downloading", rel.version)
-                        ready = (rel.version, update.prepare(rel))
-                    else:
-                        update.clean()
-                except Exception as e:  # offline, GitHub busy, a bad download: try again later
-                    log.warning("update check failed: %s", e)
-            if ready is not None and self._quiet(idle_needed):
-                with self._lock:
-                    if not self._quiet(idle_needed):
-                        continue
-                    self._set_state("updating")
-                version, exe = ready
-                try:
-                    update.launch_apply(exe, target, version)
-                except OSError:
-                    log.exception("could not start the update")
-                    ready = None
-                    self._set_state("idle", self._idle_tooltip())
-                    continue
-                log.info("quitting to update to %s", version)
-                self.quit()
+                self._look_for_update()  # offline, GitHub busy, a bad download: tried again later
+            if self._update_ready is not None and self._quiet(idle_needed) and self._apply_update(target, idle_needed):
                 return
             time.sleep(tick)
+
+    def _look_for_update(self, force: bool = False) -> None:
+        """Ask GitHub for a newer release and download it into `_update_ready`.
+
+        One at a time: the background check and the 檢查更新 button both come through here. Never
+        raises; what happened is in `update_status`. `force` tries a version that already failed."""
+        with self._update_lock:
+            if self._update_ready is not None:
+                return
+            self.update_status = "檢查中…"
+            try:
+                self._check_and_download(force)
+            except models.DownloadError as e:
+                log.warning("update download failed: %s", e)
+                self.update_status = "下載失敗，稍後再試一次。"
+            except Exception as e:
+                log.warning("update check failed: %s", e)
+                self.update_status = "檢查更新失敗（網路不通？），稍後再試一次。"
+
+    def _check_and_download(self, force: bool) -> None:
+        rel = update.latest()
+        if rel is None:
+            self.update_status = "找不到可以安裝的新版。"
+        elif not update.is_newer(rel.version):
+            self.update_status = f"已經是最新版（{__version__}）。"
+        elif update.gave_up_on(rel.version) and not force:
+            self.update_status = f"{rel.version} 之前裝失敗過，按上面的按鈕再試。"
+        else:
+            log.info("new version %s: downloading", rel.version)
+            version, last = rel.version, -1
+
+            def progress(done: int, total: int) -> None:
+                nonlocal last
+                pct = done * 100 // total if total else 0
+                if pct != last:
+                    last = pct
+                    self.update_status = f"下載 {version} 中… {pct}%"
+
+            self.update_status = f"下載 {version} 中…"
+            self._update_ready = (version, update.prepare(rel, progress=progress))
+            self.update_status = f"{version} 已下載好，按上面的按鈕更新。"
+            return
+        update.clean()
+
+    def _apply_update(self, target: Path, idle_s: float) -> bool:
+        """Start the downloaded version's installer and quit, if KONG has nothing to do.
+        Returns True when it is quitting."""
+        with self._lock:
+            if self._update_ready is None or not self._quiet(idle_s):
+                return False
+            self._set_state("updating")
+        version, exe = self._update_ready
+        try:
+            update.launch_apply(exe, target, version)
+        except OSError:
+            log.exception("could not start the update")
+            self._update_ready = None
+            self.update_status = "沒辦法啟動更新，稍後再試一次。"
+            self._set_state("idle", self._idle_tooltip())
+            return False
+        log.info("quitting to update to %s", version)
+        self.update_status = f"更新到 {version}…KONG 會自己重新開啟。"  # the window is about to go
+        self.quit()
+        return True
+
+    @property
+    def update_ready(self) -> str | None:
+        """The version that is downloaded and waiting to be installed."""
+        return self._update_ready[0] if self._update_ready else None
+
+    @property
+    def update_busy(self) -> bool:
+        return self._update_lock.locked()
+
+    def update_now(self) -> None:
+        """The 檢查更新 button: install the downloaded version now, or look for one first."""
+        target = update.install_dir()
+        if target is None:
+            self.update_status = "這份 KONG 不是安裝版，不能自己更新。"  # or its folder cannot be written to
+            return
+        if self._update_ready is not None:
+            if not self._apply_update(target, 0):
+                if self._update_ready is not None:
+                    self.update_status = "先結束聽寫或會議，再按一次。"
+            return
+        if self.update_busy:
+            return
+        self.update_status = "檢查中…"
+        threading.Thread(target=self._look_for_update, kwargs={"force": True}, name="update-check", daemon=True).start()
 
     # --- start with Windows -------------------------------------------------------------
 
