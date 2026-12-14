@@ -31,6 +31,14 @@ POLISH_MODES = {
     "none": "不整理（只轉繁體與標點）",
 }
 
+# 聽寫時的面板: the full card covers the lower middle of the screen (slides, videos).
+PANEL_SIZES = {
+    "auto": "自動：講超過 15 秒就縮到右下角",
+    "full": "一直顯示完整面板（邊講邊看文字）",
+    "mini": "一開始就縮到右下角（不顯示文字）",
+}
+PANEL_MINI_AFTER_S = {"auto": 15.0, "full": None, "mini": 0.0}
+
 PASTE_METHODS = {
     "clipboard": "剪貼簿＋Ctrl+V（最相容）",
     "type": "模擬打字（不動剪貼簿）",
@@ -60,6 +68,7 @@ class Config:
     restore_clipboard: bool = True
 
     live_preview: bool = True
+    panel_size: str = "auto"
     mic_device: str = ""
     max_record_s: int = 300
     cjk_latin_space: bool = True
@@ -119,6 +128,8 @@ class Config:
             self.engine = "auto"
         if self.polish not in POLISH_MODES:
             self.polish = "claude_code"
+        if self.panel_size not in PANEL_SIZES:
+            self.panel_size = "auto"
         if self.paste_method not in PASTE_METHODS:
             self.paste_method = "clipboard"
         self.double_tap_ms = max(200, min(int(self.double_tap_ms), 800))

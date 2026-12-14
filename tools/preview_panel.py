@@ -35,6 +35,7 @@ states = {
     "6-long": View("listen", "聽寫中", LIVE * 4, "講完按一下「右 Ctrl」・Esc 取消", "1:12", 0.4, 5.0, VOICE),
     "7-info": View("info", "已取消", t=2),
     "8-error": View("error", "麥克風打不開", "找不到可用的錄音裝置", "檢查 Windows 設定 → 隱私權與安全性 → 麥克風", t=2),
+    "9-mini": View("listen", "聽寫中", LIVE, "講完按一下「右 Ctrl」・Esc 取消", "1:06", 0.6, 66, VOICE, mini=True),
 }
 for name, v in states.items():
     card = p.render(v)

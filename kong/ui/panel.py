@@ -89,6 +89,13 @@ FOOTER_H = 40
 WAVE_H = 9  # half-height of the tallest waveform tick
 BOTTOM_GAP = 24  # card to the bottom of the work area
 HISTORY = 96  # voice level samples kept: the waveform shows the last few seconds
+# The small pill a long dictation shrinks to, in the corner: the card covered slides and
+# videos during a class. Just the mark, 聽寫中 and the clock, and a short waveform.
+MINI_W = 236
+MINI_H = 46
+MINI_RADIUS = 23
+MINI_GAP = 14  # pill to the right edge of the work area
+MINI_WAVE = 40  # level samples in its waveform
 
 FADE_IN_S = 0.14
 FADE_OUT_S = 0.18
@@ -109,6 +116,7 @@ class View:
     level: float = 0.0  # smoothed microphone level, 0..1
     t: float = 0.0  # seconds since this state began, for animation
     history: list[float] = field(default_factory=list)  # recent levels, oldest first
+    mini: bool = False  # drawn as the small pill in the corner
 
 
 def _font(kind: str, px: float):
@@ -144,10 +152,11 @@ class Painter:
         self.f_text = _font("regular", self.px(TEXT_PX))
         self.f_small = _font("regular", self.px(SMALL_PX))
         self.f_mark = _font("heavy", self.px(13))
-        self._base_cache: dict[tuple[int, int], Image.Image] = {}
+        self._base_cache: dict[tuple[int, int, float], Image.Image] = {}
         self._scene_cache: dict = {}
         self._glow = self._make_glow()
         self._marks = {k: kong_icon(k, self.px(MARK)) for k in ("idle", "busy", "error")}
+        self._marks_small = kong_icon("idle", self.px(22))
 
     def px(self, v: float) -> int:
         return int(round(v * self.s))
@@ -202,12 +211,12 @@ class Painter:
 
     # --- the card ------------------------------------------------------------------------
 
-    def _base(self, w: int, h: int) -> Image.Image:
+    def _base(self, w: int, h: int, radius: float = RADIUS) -> Image.Image:
         """Shadow + dark card for a card of w×h; cached per size."""
-        key = (w, h)
+        key = (w, h, radius)
         if key in self._base_cache:
             return self._base_cache[key]
-        m, r = self.px(MARGIN), self.px(RADIUS)
+        m, r = self.px(MARGIN), self.px(radius)
         full = (w + 2 * m, h + 2 * m)
 
         shadow = Image.new("L", full, 0)
@@ -386,6 +395,8 @@ class Painter:
     # --- one frame -----------------------------------------------------------------------
 
     def render(self, v: View) -> Image.Image:
+        if v.mini and v.kind == "listen":
+            return self.render_mini(v)
         px = self.px
         w, m = px(WIDTH), px(MARGIN)
         tx, rx = px(TEXT_X), w - px(PAD_R)
@@ -492,12 +503,55 @@ class Painter:
         return img
 
 
+    def render_mini(self, v: View) -> Image.Image:
+        """The listening card shrunk to a pill: mark, 聽寫中 0:00, and the last few seconds of voice."""
+        px = self.px
+        w, h, m = px(MINI_W), px(MINI_H), px(MARGIN)
+        img = self._base(w, h, MINI_RADIUS).copy()
+        d = ImageDraw.Draw(img)
+        cy = m + h // 2
+
+        k, bright = 0.45 + 0.45 * v.level, 0.45 + 0.5 * v.level
+        gs = max(2, int(self._glow.width * k))
+        glow = self._glow.resize((gs, gs), Image.BILINEAR)
+        glow.putalpha(glow.getchannel("A").point(lambda a: int(a * bright)))
+        cx = m + px(25)
+        img.alpha_composite(glow, (cx - gs // 2, cy - gs // 2))
+        mark = self._marks_small
+        img.alpha_composite(mark, (cx - mark.width // 2, cy - mark.height // 2))
+
+        dot = px(3)
+        tx = m + px(46)
+        d.ellipse((tx, cy - dot, tx + 2 * dot, cy + dot), fill=ORANGE)
+        tx += 2 * dot + px(7)
+        label = v.title + (f" {v.clock}" if v.clock else "")
+        d.text((tx, cy), label, font=self.f_small, fill=FG_STATUS, anchor="lm")
+
+        lx0 = tx + int(self.f_small.getlength(label)) + px(14)
+        lx1 = m + w - px(20)
+        if lx1 - lx0 > px(20):
+            ov = Image.new("RGBA", img.size, (0, 0, 0, 0))
+            do = ImageDraw.Draw(ov)
+            hist = (list(v.history) + [v.level])[-MINI_WAVE:]
+            step = (lx1 - lx0) / (MINI_WAVE - 1)
+            tick = max(1, round(self.s * 1.6))
+            thin = max(1, round(self.s))
+            for i, lv in enumerate(hist):
+                x = lx1 - (len(hist) - 1 - i) * step
+                hh = max(thin, px(WAVE_H) * lv)
+                age = (len(hist) - 1 - i) / MINI_WAVE
+                do.line((x, cy - hh, x, cy + hh), fill=ORANGE + (int(255 * (1 - 0.6 * age)),), width=tick)
+            img.alpha_composite(ov)
+        return img
+
+
 class Panel:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self._q: queue.Queue = queue.Queue()
         self._hide_at: float | None = None
         self._listen_since: float | None = None
+        self._mini_after: float | None = None  # seconds of listening before the card shrinks
         self._level: Callable[[], float] = lambda: 0.0
         self._levels: collections.deque[float] = collections.deque([0.0] * 3, maxlen=3)
         self._view = View()
@@ -562,8 +616,9 @@ class Panel:
         """Run `fn` on the Tk thread."""
         self._post(fn, *args)
 
-    def show_listening(self, level: Callable[[], float], hint: str) -> None:
-        self._post(self._do_listening, level, hint)
+    def show_listening(self, level: Callable[[], float], hint: str, mini_after: float | None = None) -> None:
+        """`mini_after`: shrink to the pill in the corner after this many seconds (0: at once)."""
+        self._post(self._do_listening, level, hint, mini_after)
 
     def set_text(self, text: str) -> None:
         self._post(self._do_text, text)
@@ -599,6 +654,8 @@ class Panel:
         if self._listen_since is not None:
             secs = int(now - self._listen_since)
             v.clock = f"{secs // 60}:{secs % 60:02d}"
+            if not v.mini and self._mini_after is not None and now - self._listen_since >= self._mini_after:
+                v.mini = True
             self._levels.append(min(1.0, (self._level() * 12) ** 0.6))
             target = sum(self._levels) / len(self._levels)
             # Rise quickly with the voice, settle slowly: reads as alive, not jittery.
@@ -642,7 +699,10 @@ class Panel:
             self._area = self._work_area()
         left, top, right, bottom = self._area
         ease = 1 - (1 - self._alpha) ** 3
-        x = left + (right - left - w) // 2
+        if self._view.mini and self._view.kind == "listen":
+            x = right - self._painter.px(MINI_GAP) - (w - m)  # the corner, out of the way
+        else:
+            x = left + (right - left - w) // 2
         y = bottom - self._painter.px(BOTTOM_GAP) - (h - m) + int((1 - ease) * self._painter.px(10))
         if self._layered is not None:
             if self._alpha <= 0:
@@ -664,13 +724,14 @@ class Panel:
         self._target = 1.0
         self._dirty = True
 
-    def _do_listening(self, level, hint) -> None:
+    def _do_listening(self, level, hint, mini_after=None) -> None:
         self._level = level
+        self._mini_after = mini_after
         self._levels.extend([0.0] * self._levels.maxlen)
         self._listen_since = time.monotonic()
         self._since = self._listen_since
         self._hide_at = None
-        self._view = View(kind="listen", title="聽寫中", clock="0:00", hint=hint)
+        self._view = View(kind="listen", title="聽寫中", clock="0:00", hint=hint, mini=mini_after == 0)
         self._show_now()
 
     def _do_text(self, text: str) -> None:
@@ -680,6 +741,7 @@ class Panel:
     def _do_status(self, kind, title, text, hint, hide_after) -> None:
         self._listen_since = None
         v = self._view
+        v.mini = False  # results and messages are read: the full card, in the middle
         if v.kind != kind:
             self._since = time.monotonic()
         v.kind, v.title, v.hint, v.clock, v.level = kind, title, hint, "", 0.0

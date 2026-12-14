@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from typing import Callable
 
 from . import DISPLAY_NAME, __version__, audio, doctor, gpu, meeting, models, paths, textproc, update
-from .config import HOTKEYS, Config
+from .config import HOTKEYS, PANEL_MINI_AFTER_S, Config
 from .history import History
 from .hotkey import HotkeyListener
 from .learn import Learner
@@ -515,7 +515,8 @@ class App:
             self.panel.show("error", "麥克風打不開", err, hint="檢查 Windows 設定 → 隱私權與安全性 → 麥克風", hide_after=6)
             return
         self._begin("recording")
-        self.panel.show_listening(lambda: self.recorder.level, f"講完按一下「{self.hotkey_label()}」・Esc 取消")
+        self.panel.show_listening(lambda: self.recorder.level, f"講完按一下「{self.hotkey_label()}」・Esc 取消",
+                                  mini_after=PANEL_MINI_AFTER_S[self.cfg.panel_size])
 
     def _active(self, token: int) -> bool:
         return self.state in ("recording", "testing") and self._rec_token == token
@@ -768,7 +769,7 @@ class App:
         self.panel.show(
             "info", "已自動改成會議記錄，繼續錄音中",
             f"講超過 {minutes} 分鐘了，KONG 改成整段錄下來：不會貼上，結束後存成檔案（含逐字稿和重點）。",
-            hint=f"結束：連按兩下「{self.hotkey_label()}」兩次・檔案在「文件\\Kong 會議記錄」", hide_after=12,
+            hint=f"結束：連按兩下「{self.hotkey_label()}」兩次・檔案在「文件\\Kong 會議記錄」", hide_after=8,
         )
 
     def _show_meeting_status(self, confirm: bool = False) -> None:

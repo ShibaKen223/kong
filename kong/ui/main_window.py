@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 from PIL import ImageTk
 
 from .. import DISPLAY_NAME, __version__, meeting, models, paths
-from ..config import ENGINES, HOTKEYS, PASTE_METHODS, POLISH_MODES
+from ..config import ENGINES, HOTKEYS, PANEL_SIZES, PASTE_METHODS, POLISH_MODES
 from ..polish import prompt
 from . import theme
 from .icon import glyph, kong_icon
@@ -509,6 +509,11 @@ class MainWindow:
         self.v_live = tk.BooleanVar(value=cfg.live_preview)
         ttk.Checkbutton(gen, text="邊講邊顯示文字", variable=self.v_live,
                         command=lambda: self.app.set_option("live_preview", self.v_live.get())).pack(anchor="w")
+        ttk.Label(gen, text="聽寫時的面板（擋到投影片、影片時用）").pack(anchor="w", pady=(8, 2))
+        self.v_panel = tk.StringVar(value=PANEL_SIZES[cfg.panel_size])
+        pcb = ttk.Combobox(gen, textvariable=self.v_panel, values=list(PANEL_SIZES.values()), state="readonly", width=30)
+        pcb.pack(anchor="w", pady=(0, 6))
+        pcb.bind("<<ComboboxSelected>>", lambda e: self.app.set_option("panel_size", self._key_of(PANEL_SIZES, self.v_panel.get())))
         self.v_auto = tk.BooleanVar(value=self.app.autostart_enabled())
         ttk.Checkbutton(gen, text="開機時自動啟動", variable=self.v_auto,
                         command=self.app.toggle_autostart).pack(anchor="w", pady=(4, 0))
@@ -548,6 +553,7 @@ class MainWindow:
             (self.v_polish, cfg.polish),
             (self.v_paste, cfg.paste_method),
             (self.v_hotkey, HOTKEYS[cfg.hotkey]),
+            (self.v_panel, PANEL_SIZES[cfg.panel_size]),
             (self.v_model, CLAUDE_MODELS.get(cfg.claude_model, cfg.claude_model)),
         ):
             if var.get() != value:
